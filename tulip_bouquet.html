@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tulip Bouquet · @nexora</title>
+<style>
+  html,body{margin:0;height:100%;background:#030108;overflow:hidden;user-select:none}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:grab}
+  canvas:active{cursor:grabbing}
+  #brand{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);font:600 15px/1 ui-monospace,Consolas,monospace;color:rgba(248,216,232,.84);letter-spacing:.10em;pointer-events:none}
+  #hint{position:fixed;left:24px;bottom:24px;font:12px/1.5 ui-monospace,Consolas,monospace;color:rgba(162,154,182,.64);pointer-events:none}
+  #stage{position:fixed;right:24px;bottom:24px;font:12px/1.5 ui-monospace,Consolas,monospace;color:rgba(240,206,160,.72);letter-spacing:.04em;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="brand">@nexora</div>
+<div id="hint">space pause · r replay · drag rotate · click skip</div>
+<div id="stage"></div>
+<script>
+const TAU = Math.PI * 2;
+const cv = document.getElementById('gl');
+const stageEl = document.getElementById('stage');
+const gl = cv.getContext('webgl', { antialias: true, alpha: false, preserveDrawingBuffer: true });
+
+let _s = 20261216;
+function rand() { _s = (_s * 1664525 + 1013904223) >>> 0; return _s / 4294967296; }
+const rnd = (a, b) => a + rand() * (b - a);
+const clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
+const smooth = (a, b, x) => { x = clamp((x - a) / (b - a)); return x * x * (3 - 2 * x); };
+const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+const LIGHT = norm([-0.36, 0.72, 0.60]);
+const LOOP = 22.0;
+const WAIST_Y = -0.58;
+
+// 9 tulips forming a balanced spiral hand-tied dome bouquet
+const BLOOMS = [
+  { tip: [ 0.00, 0.86,  0.08], bot: [ 0.02, -1.30, -0.04], wOff: [ 0.00, 0.00], axis: [ 0.00, 0.96, 0.28], L: 0.74, mode: 'rose',  tStem: [0.0, 2.8], tBud: [2.5, 4.6], tOpen: [4.8, 9.0], maxOpen: 0.82, az0: 0.30 },
+  { tip: [-0.46, 0.70,  0.02], bot: [ 0.09, -1.28, -0.02], wOff: [-0.03, 0.01], axis: [-0.36, 0.88, 0.30], L: 0.68, mode: 'blush', tStem: [0.4, 3.1], tBud: [2.9, 5.0], tOpen: [5.2, 9.4], maxOpen: 0.72, az0: 1.05 },
+  { tip: [ 0.46, 0.68,  0.04], bot: [-0.08, -1.28,  0.02], wOff: [ 0.03, 0.01], axis: [ 0.38, 0.86, 0.32], L: 0.68, mode: 'peach', tStem: [0.7, 3.4], tBud: [3.2, 5.3], tOpen: [5.6, 9.8], maxOpen: 0.75, az0: 1.85 },
+  { tip: [-0.74, 0.30,  0.14], bot: [ 0.13, -1.24,  0.04], wOff: [-0.05, 0.02], axis: [-0.56, 0.68, 0.48], L: 0.65, mode: 'wine',  tStem: [1.0, 3.6], tBud: [3.5, 5.5], tOpen: [6.0, 10.1], maxOpen: 0.68, az0: 0.65 },
+  { tip: [-0.26, 0.42,  0.34], bot: [ 0.05, -1.32, -0.06], wOff: [-0.02, 0.04], axis: [-0.20, 0.76, 0.62], L: 0.66, mode: 'cream', tStem: [1.2, 3.8], tBud: [3.7, 5.8], tOpen: [6.2, 10.3], maxOpen: 0.88, az0: 2.20 },
+  { tip: [ 0.28, 0.40,  0.34], bot: [-0.05, -1.32, -0.05], wOff: [ 0.02, 0.04], axis: [ 0.22, 0.76, 0.61], L: 0.66, mode: 'rose',  tStem: [1.4, 4.0], tBud: [3.9, 6.0], tOpen: [6.5, 10.6], maxOpen: 0.84, az0: 1.40 },
+  { tip: [ 0.74, 0.28,  0.14], bot: [-0.13, -1.24,  0.04], wOff: [ 0.05, 0.02], axis: [ 0.56, 0.68, 0.47], L: 0.65, mode: 'blush', tStem: [1.6, 4.1], tBud: [4.1, 6.1], tOpen: [6.8, 10.8], maxOpen: 0.70, az0: 0.15 },
+  { tip: [-0.48, 0.02,  0.36], bot: [ 0.08, -1.26, -0.04], wOff: [-0.03, 0.03], axis: [-0.42, 0.56, 0.71], L: 0.62, mode: 'peach', tStem: [1.8, 4.3], tBud: [4.3, 6.3], tOpen: [7.0, 11.0], maxOpen: 0.90, az0: 2.60 },
+  { tip: [ 0.48, 0.00,  0.34], bot: [-0.08, -1.26, -0.03], wOff: [ 0.03, 0.03], axis: [ 0.42, 0.54, 0.72], L: 0.62, mode: 'cream', tStem: [2.0, 4.5], tBud: [4.5, 6.5], tOpen: [7.2, 11.2], maxOpen: 0.86, az0: 0.90 },
+];
+
+const C = {
+  stem:       [0.16, 0.44, 0.20],
+  leafDark:   [0.07, 0.25, 0.13],
+  leafMid:    [0.17, 0.46, 0.24],
+  leafMint:   [0.44, 0.70, 0.48],
+  wine:       [0.44, 0.02, 0.15],
+  crimson:    [0.88, 0.10, 0.29],
+  coral:      [0.98, 0.34, 0.48],
+  blush:      [1.00, 0.78, 0.86],
+  cream:      [1.00, 0.94, 0.89],
+  peach:      [0.99, 0.49, 0.34],
+  apricot:    [1.00, 0.69, 0.25],
+  goldHeart:  [1.00, 0.86, 0.24],
+  wrapCream:  [0.98, 0.92, 0.85],
+  wrapBlush:  [0.94, 0.76, 0.80],
+  wrapShadow: [0.64, 0.50, 0.54],
+  wrapGold:   [1.00, 0.86, 0.54],
+  ribDark:    [0.54, 0.04, 0.16],
+  ribRed:     [0.92, 0.14, 0.32],
+  ribSilk:    [1.00, 0.58, 0.66],
+  spark:      [1.00, 0.90, 0.74],
+  star:       [0.72, 0.78, 0.96],
+};
+
+function basis(axis) {
+  const Z = norm(axis);
+  let X = cross([0, 1, 0], Z); if (Math.hypot(...X) < 1e-3) X = [1, 0, 0]; X = norm(X);
+  const Y = cross(Z, X);
+  return { X, Y, Z };
+}
+
+// Smooth cubic stem trajectory passing directly through gathered waist tie
+function stemPt(b, s) {
+  const w = [b.wOff[0], WAIST_Y, b.wOff[1]];
+  if (s <= 0.38) {
+    const u = s / 0.38;
+    const m = 1 - u;
+    const ctrl = [b.bot[0] * 0.45 + w[0] * 0.55, (b.bot[1] + w[1]) * 0.5, b.bot[2] * 0.4 + w[2] * 0.6];
+    return [
+      m * m * b.bot[0] + 2 * m * u * ctrl[0] + u * u * w[0],
+      m * m * b.bot[1] + 2 * m * u * ctrl[1] + u * u * w[1],
+      m * m * b.bot[2] + 2 * m * u * ctrl[2] + u * u * w[2],
+    ];
+  }
+  const u = (s - 0.38) / 0.62;
+  const m = 1 - u;
+  const ctrl = [w[0] * 0.5 + b.tip[0] * 0.5, w[1] * 0.38 + b.tip[1] * 0.62, w[2] * 0.45 + b.tip[2] * 0.55 - 0.04];
+  return [
+    m * m * w[0] + 2 * m * u * ctrl[0] + u * u * b.tip[0],
+    m * m * w[1] + 2 * m * u * ctrl[1] + u * u * b.tip[1],
+    m * m * w[2] + 2 * m * u * ctrl[2] + u * u * b.tip[2],
+  ];
+}
+
+const GEN = [], PET = [], HAIR = [], DUST = [];
+function put(arr, p, c, alt, info) {
+  arr.push(p[0], p[1], p[2], c[0], c[1], c[2], alt[0], alt[1], alt[2], info[0], info[1], info[2], info[3]);
+}
+
+function buildScene() {
+  // 1. Hand-tied Spiral Stems (GEN: static/animated via t0..t1)
+  for (let bIdx = 0; bIdx < BLOOMS.length; bIdx++) {
+    const b = BLOOMS[bIdx];
+    const [t0, t1] = b.tStem;
+    for (let i = 0; i < 2400; i++) {
+      const s = rand(), th = rnd(0, TAU), rad = 0.026 * (1 - 0.16 * s);
+      const sp = stemPt(b, s);
+      const nx = Math.cos(th), nz = Math.sin(th);
+      const diff = Math.max(0, nx * LIGHT[0] + Math.abs(nz) * LIGHT[2]);
+      const sh = (0.44 + 0.66 * diff) * rnd(0.84, 1.14);
+      const swayW = smooth(0.38, 1.0, s);
+      put(GEN, [sp[0] + nx * rad, sp[1], sp[2] + nz * rad],
+          C.stem.map(v => Math.min(1, v * sh)),
+          [swayW, t0, t1], [s, 0, bIdx, rand()]);
+    }
+  }
+
+  // 2. Clasping Bouquet Tulip Leaves framing the collar
+  const LEAVES = [
+    { az: 0.35, tilt: 0.85, rotY:  0.18, L: 0.96, W: 0.21, t0: 1.8, t1: 4.8 },
+    { az: 1.15, tilt: 0.90, rotY:  0.55, L: 1.00, W: 0.22, t0: 2.0, t1: 5.0 },
+    { az: 1.98, tilt: 0.90, rotY: -0.55, L: 1.00, W: 0.22, t0: 2.2, t1: 5.2 },
+    { az: 2.78, tilt: 0.85, rotY: -0.18, L: 0.96, W: 0.21, t0: 2.4, t1: 5.4 },
+    { az: 3.60, tilt: 0.78, rotY: -0.45, L: 0.92, W: 0.20, t0: 2.6, t1: 5.6 },
+    { az: 4.70, tilt: 0.72, rotY:  0.00, L: 0.90, W: 0.20, t0: 2.8, t1: 5.8 },
+    { az: 5.82, tilt: 0.78, rotY:  0.45, L: 0.92, W: 0.20, t0: 3.0, t1: 6.0 },
+    { az: 0.72, tilt: 0.68, rotY:  0.22, L: 0.82, W: 0.18, t0: 3.2, t1: 6.2 },
+  ];
+  for (let lIdx = 0; lIdx < LEAVES.length; lIdx++) {
+    const lf = LEAVES[lIdx];
+    const ax = norm([Math.cos(lf.az) * 0.75, lf.tilt, Math.sin(lf.az) * 0.62]);
+    const { X, Y, Z } = basis(ax);
+    const origin = [Math.cos(lf.az) * 0.08, WAIST_Y + 0.08, Math.sin(lf.az) * 0.06];
+    for (let i = 0; i < 3600; i++) {
+      const u = Math.pow(rand(), 0.85), v = rnd(-1, 1), av = Math.abs(v);
+      const arch = 0.28 * u + 0.42 * u * u;
+      const w = lf.W * Math.pow(Math.sin(Math.PI * Math.pow(u, 0.62)), 0.76) * (1 - 0.14 * u);
+      const sv = v * w;
+      const cup = w * (0.34 * v * v + 0.06 * Math.exp(-(v * v) / 0.025));
+      const lp = [sv, arch * lf.L * 0.34 - cup, u * lf.L];
+      const wp = [
+        origin[0] + lp[0] * X[0] + lp[1] * Y[0] + lp[2] * Z[0],
+        origin[1] + lp[0] * X[1] + lp[1] * Y[1] + lp[2] * Z[1],
+        origin[2] + lp[0] * X[2] + lp[1] * Y[2] + lp[2] * Z[2],
+      ];
+      let col = mix3(C.leafDark, C.leafMid, 0.28 + 0.58 * smooth(0.06, 0.9, u) * rand());
+      col = mix3(col, C.leafMint, smooth(0.58, 1.0, av) * 0.45 + 0.20 * Math.exp(-(v * v) / 0.02));
+      col = col.map(val => Math.min(1, val * rnd(0.85, 1.15)));
+      put(GEN, wp, col, [u * 0.75, lf.t0, lf.t1], [u, 1, lIdx, rand()]);
+    }
+  }
+
+  // 3. Tulip Inner Pistil + 6 Dark Plum Anthers inside every bloom
+  for (let bIdx = 0; bIdx < BLOOMS.length; bIdx++) {
+    const b = BLOOMS[bIdx];
+    const { X, Y, Z } = basis(b.axis);
+    for (let k = 0; k < 280; k++) {
+      const t = rand(), th = rnd(0, TAU);
+      const rad = 0.030 * b.L * (1 - 0.25 * t + 0.4 * smooth(0.76, 1.0, t) * (0.7 + 0.3 * Math.cos(3 * th)));
+      const lp = [rad * Math.cos(th), rad * Math.sin(th), t * b.L * 0.52];
+      const wp = [b.tip[0] + lp[0] * X[0] + lp[1] * Y[0] + lp[2] * Z[0], b.tip[1] + lp[0] * X[1] + lp[1] * Y[1] + lp[2] * Z[1], b.tip[2] + lp[0] * X[2] + lp[1] * Y[2] + lp[2] * Z[2]];
+      const col = mix3([0.52, 0.68, 0.32], [0.94, 0.95, 0.70], smooth(0.4, 1.0, t));
+      put(GEN, wp, col, [1.0, b.tOpen[0] + 0.4, b.tOpen[1]], [t, 2, bIdx, rand()]);
+    }
+    const baseA = b.az0 + 0.2;
+    for (let i = 0; i < 6; i++) {
+      const a = baseA + i * TAU / 6, ca = Math.cos(a), sa = Math.sin(a);
+      const len = b.L * rnd(0.42, 0.50), sp = 0.13 * b.L;
+      for (let k = 0; k < 110; k++) {
+        const t = rand(), j = 0.008 * b.L;
+        const lp = [ca * sp * t + rnd(-j, j), sa * sp * t + rnd(-j, j), len * t + rnd(-j, j)];
+        const wp = [b.tip[0] + lp[0] * X[0] + lp[1] * Y[0] + lp[2] * Z[0], b.tip[1] + lp[0] * X[1] + lp[1] * Y[1] + lp[2] * Z[1], b.tip[2] + lp[0] * X[2] + lp[1] * Y[2] + lp[2] * Z[2]];
+        const col = mix3([0.85, 0.75, 0.35], [0.35, 0.14, 0.22], smooth(0.55, 0.9, t));
+        put(GEN, wp, col, [1.0, b.tOpen[0] + 0.4, b.tOpen[1]], [t, 2, bIdx, rand()]);
+      }
+      const tip = [ca * sp * 0.92, sa * sp * 0.92, len * 0.92];
+      for (let k = 0; k < 130; k++) {
+        const s = rnd(-1, 1), th = rnd(0, TAU), rr = 0.022 * b.L * Math.sqrt(1 - s * s);
+        const lp = [tip[0] + rr * Math.cos(th), tip[1] + rr * Math.sin(th), tip[2] + s * 0.08 * b.L];
+        const wp = [b.tip[0] + lp[0] * X[0] + lp[1] * Y[0] + lp[2] * Z[0], b.tip[1] + lp[0] * X[1] + lp[1] * Y[1] + lp[2] * Z[1], b.tip[2] + lp[0] * X[2] + lp[1] * Y[2] + lp[2] * Z[2]];
+        const col = rand() < 0.24 ? C.goldHeart : mix3([0.16, 0.05, 0.14], [0.46, 0.14, 0.28], rand());
+        put(GEN, wp, col, [1.0, b.tOpen[0] + 0.4, b.tOpen[1]], [1.0, 2, bIdx, rand()]);
+      }
+    }
+  }
+
+  // 4. Delicate Baby's Breath (Gypsophila) Accent Clusters around the dome
+  const GYPSO = [
+    [-0.24, 0.62, 0.22], [0.24, 0.60, 0.22], [-0.56, 0.48, 0.24], [0.56, 0.46, 0.22],
+    [0.00, 0.18, 0.42], [-0.30, 0.16, 0.36], [0.30, 0.14, 0.36], [-0.68, 0.06, 0.24], [0.68, 0.04, 0.24],
+  ];
+  for (let g = 0; g < GYPSO.length; g++) {
+    const center = GYPSO[g];
+    const t0 = 6.8 + g * 0.32, t1 = t0 + 2.4;
+    for (let fl = 0; fl < 7; fl++) {
+      const off = [center[0] + rnd(-0.11, 0.11), center[1] + rnd(-0.10, 0.10), center[2] + rnd(-0.08, 0.08)];
+      for (let k = 0; k < 22; k++) {
+        const th = rnd(0, TAU), ph = rnd(-1, 1), rr = 0.022 * Math.sqrt(1 - ph * ph);
+        const p = [off[0] + rr * Math.cos(th), off[1] + ph * 0.022, off[2] + rr * Math.sin(th)];
+        const col = mix3(C.cream, C.blush, rand() * 0.35);
+        put(GEN, p, col, [0.85, t0, t1], [0.5, 4, g, rand()]);
+      }
+    }
+  }
+
+  // 5. Luxury Pleated Translucent Bouquet Wrapping Paper (kind = 5)
+  // Upper pleated wrap (fan around back/sides + graceful open front lapel) + Lower tapered cone
+  for (let i = 0; i < 38000; i++) {
+    const u = rand(); // 0 = gathered waist (-0.58), 1 = outer flared edge
+    const ang = rnd(-Math.PI, Math.PI); // 0 = front (+z), +/-PI = back (-z)
+    const isBack = Math.abs(ang) > 1.05;
+    const isLower = i >= 26000;
+
+    if (!isLower) {
+      // Upper pleated wrap framing behind and beside the tulips
+      const frontDip = smooth(0.45, 1.45, Math.abs(ang)); // low in front so tulips shine, tall in back!
+      const pleat = 0.045 * Math.sin(ang * 14.0) * smooth(0.15, 0.9, u);
+      const heightMax = 0.56 + 1.24 * frontDip + 0.07 * Math.cos(ang * 5.0);
+      const y = WAIST_Y + u * heightMax;
+      const rBase = 0.14 + u * (0.68 + 0.34 * frontDip) + pleat;
+      const x = Math.sin(ang) * rBase * 1.12;
+      const z = Math.cos(ang) * rBase * 0.72 - 0.18 * u * frontDip;
+
+      const edgeGlow = smooth(0.92, 1.0, u);
+      const foldShade = 0.76 + 0.24 * Math.sin(ang * 14.0);
+      let col = mix3(C.wrapBlush, C.wrapCream, smooth(0.2, 0.9, u) * (isBack ? 0.85 : 0.65));
+      col = mix3(col, C.wrapShadow, (1.0 - foldShade) * 0.42);
+      col = mix3(col, C.wrapGold, edgeGlow * 0.88);
+      col = col.map(v => Math.min(1, v * rnd(0.88, 1.12)));
+      const tSt = 8.6 + (1.0 - u) * 0.4 + Math.abs(ang) / Math.PI * 0.8;
+      put(GEN, [x, y, z], col, [0.16 * u, tSt, tSt + 3.2], [u, 5, 0, rand()]);
+    } else {
+      // Lower tapered cone hugging below waist down to y = -1.10
+      const v = rand(); // 0 at waist, 1 at bottom skirt
+      const pleat = 0.025 * Math.sin(ang * 12.0) * smooth(0.1, 0.9, v);
+      const y = WAIST_Y - v * 0.52;
+      const rad = 0.14 + v * 0.24 + pleat;
+      const x = Math.sin(ang) * rad * 1.05;
+      const z = Math.cos(ang) * rad * 0.80;
+      const edgeGlow = smooth(0.90, 1.0, v);
+      let col = mix3(C.wrapBlush, C.wrapCream, 0.52 + 0.3 * Math.sin(ang * 12.0));
+      col = mix3(col, C.wrapGold, edgeGlow * 0.75);
+      col = col.map(val => Math.min(1, val * rnd(0.86, 1.10)));
+      put(GEN, [x, y, z], col, [0.05 * v, 9.2 + v * 0.6, 12.6 + v * 0.6], [v, 5, 1, rand()]);
+    }
+  }
+
+  // 6. Silk Satin Waist Ribbon + Sculpted 3D Bow + Flowing Tails (kind = 6)
+  // Collar wrap around waist (y = -0.58)
+  for (let i = 0; i < 6500; i++) {
+    const prog = rand();
+    const ang = prog * TAU * 1.6 - Math.PI * 0.8;
+    const bandY = rnd(-0.045, 0.045);
+    const rad = 0.155 + 0.008 * Math.abs(bandY) * 10.0;
+    const p = [Math.sin(ang) * rad * 1.08, WAIST_Y + bandY, Math.cos(ang) * rad * 0.86];
+    const sheen = Math.exp(-Math.pow(bandY / 0.022, 2)) * 0.55;
+    let col = mix3(C.ribDark, C.ribRed, 0.45 + 0.55 * Math.max(0, Math.cos(ang)));
+    col = mix3(col, C.ribSilk, sheen);
+    put(GEN, p, col, [0.04, 12.2 + prog * 1.2, 13.4 + prog * 1.2], [prog, 6, 0, rand()]);
+  }
+  // Center ribbon knot (front of waist)
+  for (let i = 0; i < 1600; i++) {
+    const th = rnd(0, TAU), ph = rnd(-1, 1), r = Math.sqrt(1 - ph * ph);
+    const p = [0.058 * r * Math.cos(th), WAIST_Y + 0.048 * ph, 0.165 + 0.036 * r * Math.sin(th)];
+    const col = mix3(C.ribRed, C.ribSilk, 0.35 + 0.45 * Math.max(0, ph));
+    put(GEN, p, col, [0.04, 13.0, 14.2], [0.5, 6, 1, rand()]);
+  }
+  // Two puffy satin bow loops (left & right)
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 4200; i++) {
+      const s = rand(), w = rnd(-1, 1); // along loop length & ribbon width
+      const a = s * TAU;
+      const loopW = 0.052 * (0.35 + 0.65 * Math.sin(s * Math.PI));
+      const lx = side * (0.04 + 0.28 * Math.sin(s * Math.PI));
+      const ly = WAIST_Y + 0.03 + 0.11 * Math.sin(a) * Math.sin(s * Math.PI) + w * loopW;
+      const lz = 0.16 + 0.075 * Math.sin(s * Math.PI) + 0.03 * Math.cos(a);
+      const sheen = 0.5 + 0.5 * Math.sin(s * Math.PI * 2.0);
+      let col = mix3(C.ribDark, C.ribRed, 0.4 + 0.6 * Math.sin(s * Math.PI));
+      col = mix3(col, C.ribSilk, sheen * 0.58 + smooth(0.75, 1.0, Math.abs(w)) * 0.28);
+      put(GEN, [lx, ly, lz], col, [0.04, 13.3 + s * 0.6, 14.8 + s * 0.6], [s, 6, 2, rand()]);
+    }
+    // Draped flowing ribbon tail below bow
+    for (let i = 0; i < 2800; i++) {
+      const s = rand(), w = rnd(-1, 1);
+      const ribW = 0.042 * (1.0 - 0.15 * s);
+      // Notched swallowtail bottom cut
+      if (s > 0.90 && Math.abs(w) < (s - 0.90) * 7.5) continue;
+      const rx = side * (0.04 + 0.16 * s + 0.035 * Math.sin(s * 5.2)) + w * ribW;
+      const ry = WAIST_Y - 0.03 - s * 0.62;
+      const rz = 0.175 + 0.04 * Math.sin(s * 4.0) + w * 0.012;
+      let col = mix3(C.ribDark, C.ribRed, 0.5 + 0.5 * Math.cos(s * 5.0));
+      col = mix3(col, C.ribSilk, smooth(0.76, 1.0, Math.abs(w)) * 0.35 + 0.25 * (0.5 + 0.5 * Math.sin(s * 6.0)));
+      put(GEN, [rx, ry, rz], col, [0.08 * s, 13.9 + s * 0.9, 15.4 + s * 0.9], [s, 6, 3, rand()]);
+    }
+  }
+
+  // 7. Twilight Stars & Upward Floating Bokeh Stardust (DUST buffer)
+  for (let i = 0; i < 460; i++) {
+    const isStar = i < 120;
+    const p = isStar ? [rnd(-2.8, 2.8), rnd(-2.2, 2.2), rnd(-1.8, -0.5)] : [rnd(-1.5, 1.5), rnd(-1.5, 1.7), rnd(-0.6, 0.9)];
+    const col = isStar ? C.star : mix3(C.spark, C.blush, rand() * 0.58);
+    put(DUST, p, col, [isStar ? 0 : 1, rnd(0.7, 2.1), 0], [isStar ? 0 : 1, 3, 0, rand()]);
+  }
+
+  // 8. Dynamic Cupped 3D Tulip Petals & Silky Edge Hairs (PET / HAIR)
+  for (let bIdx = 0; bIdx < BLOOMS.length; bIdx++) {
+    const b = BLOOMS[bIdx];
+    const nPts = bIdx === 0 ? 5400 : 4100;
+    for (let ring = 0; ring < 2; ring++) {
+      const outer = ring === 0;
+      for (let pIdx = 0; pIdx < 3; pIdx++) {
+        const az = b.az0 + pIdx * TAU / 3 + (outer ? TAU / 6 : 0) + rnd(-0.06, 0.06);
+        const L = b.L * (outer ? 0.98 : 1.02) * rnd(0.96, 1.04);
+        const W = L * (outer ? 0.35 : 0.33);
+
+        for (let i = 0; i < nPts; i++) {
+          const u = Math.pow(rand(), 0.88), v = rnd(-1, 1), av = Math.abs(v);
+          const silky = 0.5 + 0.5 * Math.cos(v * 22 + u * 2.5);
+          const feather = Math.max(smooth(0.76, 1.0, av), smooth(0.78, 1.0, u) * (0.55 + 0.45 * silky));
+          let col;
+          if (b.mode === 'peach') {
+            col = mix3(C.coral, C.peach, smooth(0.2, 0.75, u));
+            col = mix3(col, C.apricot, smooth(0.45, 0.92, av) * 0.58);
+            col = mix3(col, C.cream, feather * 0.72);
+          } else if (b.mode === 'cream') {
+            col = mix3(C.blush, C.cream, smooth(0.18, 0.72, u));
+            col = mix3(col, [1.0, 0.88, 0.80], av * 0.32);
+          } else if (b.mode === 'wine') {
+            col = mix3(C.wine, C.crimson, smooth(0.20, 0.85, u));
+            col = mix3(col, C.coral, feather * 0.55);
+          } else if (b.mode === 'blush') {
+            col = mix3(C.coral, C.blush, smooth(0.15, 0.78, u));
+            col = mix3(col, C.cream, feather * 0.82);
+          } else {
+            col = mix3(C.crimson, C.coral, smooth(0.25, 0.85, av) * 0.65 + 0.35 * smooth(0.35, 0.9, u));
+            if (av < 0.22 && u > 0.22 && u < 0.82) col = mix3(col, C.wine, 0.34 * (1 - av / 0.22));
+            col = mix3(col, C.blush, feather * 0.76);
+            col = mix3(col, C.cream, smooth(0.90, 1.0, u) * 0.48);
+          }
+          const throat = 1 - smooth(0.06, 0.32, u);
+          col = mix3(col, C.goldHeart, throat * 0.68);
+          const sh = (0.52 + 0.48 * smooth(0, 0.26, u)) * (0.91 + 0.13 * silky) * rnd(0.86, 1.14) * (rand() < 0.032 ? 1.35 : 1.0);
+          col = col.map(val => Math.min(1, val * sh));
+          put(PET, [u, v, az], col, [L, W, outer ? 1 : 0], [bIdx, rand(), 0, rnd(0.92, 1.24)]);
+
+          if (i % 20 === 0 && u > 0.16 && av > 0.88) {
+            const side = v < 0 ? -1 : 1;
+            const seed = rand();
+            put(HAIR, [u, side, az], mix3(col, C.blush, 0.5), [L, W, outer ? 1 : 0], [bIdx, seed, 0, 1.0]);
+            put(HAIR, [Math.min(1.0, u + 0.03), side * 1.15, az + side * 0.02], C.cream, [L, W, outer ? 1 : 0], [bIdx, seed, 1, 1.0]);
+          }
+        }
+      }
+    }
+  }
+}
+buildScene();
+
+const GLSL_BLOOMS = `
+void bloomMeta(float idx, float t, out vec3 head, out vec3 ax, out float gb, out float op) {
+  vec2 bd, opn; float maxOp;
+  if (idx < 0.5) {
+    head = vec3( 0.00, 0.86,  0.08); ax = vec3( 0.00, 0.96, 0.28); bd = vec2(2.5, 4.6); opn = vec2(4.8, 9.0);  maxOp = 0.82;
+  } else if (idx < 1.5) {
+    head = vec3(-0.46, 0.70,  0.02); ax = vec3(-0.36, 0.88, 0.30); bd = vec2(2.9, 5.0); opn = vec2(5.2, 9.4);  maxOp = 0.72;
+  } else if (idx < 2.5) {
+    head = vec3( 0.46, 0.68,  0.04); ax = vec3( 0.38, 0.86, 0.32); bd = vec2(3.2, 5.3); opn = vec2(5.6, 9.8);  maxOp = 0.75;
+  } else if (idx < 3.5) {
+    head = vec3(-0.74, 0.30,  0.14); ax = vec3(-0.56, 0.68, 0.48); bd = vec2(3.5, 5.5); opn = vec2(6.0, 10.1); maxOp = 0.68;
+  } else if (idx < 4.5) {
+    head = vec3(-0.26, 0.42,  0.34); ax = vec3(-0.20, 0.76, 0.62); bd = vec2(3.7, 5.8); opn = vec2(6.2, 10.3); maxOp = 0.88;
+  } else if (idx < 5.5) {
+    head = vec3( 0.28, 0.40,  0.34); ax = vec3( 0.22, 0.76, 0.61); bd = vec2(3.9, 6.0); opn = vec2(6.5, 10.6); maxOp = 0.84;
+  } else if (idx < 6.5) {
+    head = vec3( 0.74, 0.28,  0.14); ax = vec3( 0.56, 0.68, 0.47); bd = vec2(4.1, 6.1); opn = vec2(6.8, 10.8); maxOp = 0.70;
+  } else if (idx < 7.5) {
+    head = vec3(-0.48, 0.02,  0.36); ax = vec3(-0.42, 0.56, 0.71); bd = vec2(4.3, 6.3); opn = vec2(7.0, 11.0); maxOp = 0.90;
+  } else {
+    head = vec3( 0.48, 0.00,  0.34); ax = vec3( 0.42, 0.54, 0.72); bd = vec2(4.5, 6.5); opn = vec2(7.2, 11.2); maxOp = 0.86;
+  }
+  gb = smoothstep(bd.x, bd.y, t);
+  op = smoothstep(opn.x, opn.y, t) * maxOp;
+  vec3 sway = vec3(0.024 * sin(t * 0.95 + idx * 0.5), 0.0, 0.016 * cos(t * 0.78 + idx));
+  head += sway;
+  ax = normalize(ax + sway * 0.45);
+}`;
+
+const VS = `
+attribute vec3 aPos, aCol, aAlt; attribute vec4 aInfo;
+uniform mat3 uR; uniform float uT, uF, uAsp, uPs, uAlpha, uMode;
+varying vec4 vC; varying float vMode;
+${GLSL_BLOOMS}
+
+vec3 flow(vec3 p, float t){
+  return vec3(
+    sin(p.y*1.9 + t*0.55) + 0.5*sin(p.z*3.1 + p.x*1.3 + t*0.37),
+    sin(p.x*2.2 + t*0.47 + 1.7) + 0.5*sin(p.z*2.7 - t*0.41 + p.y*0.9),
+    sin(p.x*2.9 + p.y*1.1 + t*0.43) + 0.5*sin(p.y*2.5 - t*0.52));
+}
+
+void main(){
+  float fade = smoothstep(0.0, 0.7, uT) * (1.0 - smoothstep(${(LOOP - 1.0).toFixed(1)}, ${LOOP.toFixed(1)}, uT));
+  vec3 wp = vec3(0.0);
+  float ptMul = 1.0;
+  float alpha = uAlpha * fade;
+  vec3 col = aCol;
+
+  if (uMode < 0.5) {
+    vMode = 0.0;
+    float s = aInfo.x, kind = aInfo.y, idx = aInfo.z, seed = aInfo.w;
+    if (kind > 2.5 && kind < 3.5) {
+      // Stars & floating bokeh stardust
+      vMode = 1.0;
+      float isPollen = aAlt.x, sz = aAlt.y;
+      if (isPollen > 0.5) {
+        float spAmt = smoothstep(11.0, 15.5, uT);
+        if (spAmt < 0.01) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+        wp = aPos;
+        wp.y = mod(wp.y + 1.5 + uT * 0.14 * (0.8 + seed), 3.2) - 1.5;
+        wp += 0.06 * flow(wp * 1.4, uT);
+        alpha *= spAmt * (0.42 + 0.58 * sin(uT * 2.2 + seed * 40.0));
+      } else {
+        wp = aPos;
+        alpha *= 0.24 + 0.36 * sin(uT * 1.6 + seed * 35.0);
+      }
+      ptMul = 1.65 * sz;
+    } else {
+      float swayW = aAlt.x, t0 = aAlt.y, t1 = aAlt.z;
+      float prog = smoothstep(t0, t1, uT);
+      if (kind < 0.5) {
+        // Stems: sweep smoothly up through waist tie
+        if (s > prog || prog < 0.005) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+        wp = aPos;
+        wp += vec3(0.024 * sin(uT * 0.95 + idx * 0.5), 0.0, 0.016 * cos(uT * 0.78 + idx)) * swayW;
+      } else if (kind < 1.5) {
+        // Clasping tulip leaves
+        if (prog < 0.01 || s > prog) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+        wp = aPos + 0.014 * flow(aPos * 2.0, uT) * swayW;
+      } else if (kind < 2.5) {
+        // Inner anthers & pistil
+        if (prog < 0.02) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+        wp = aPos + vec3(0.024 * sin(uT * 0.95 + idx * 0.5), 0.0, 0.016 * cos(uT * 0.78 + idx));
+        ptMul = smoothstep(0.0, 0.5, prog);
+      } else if (kind < 4.5) {
+        // Baby's breath delicate clusters
+        if (prog < 0.02) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+        float swirl = (1.0 - prog) * 0.18;
+        wp = aPos + vec3(cos(seed * 30.0) * swirl, sin(seed * 20.0) * swirl, 0.0) + 0.012 * flow(aPos * 3.0, uT);
+        ptMul = 0.3 + 0.8 * prog;
+      } else {
+        // Bouquet wrapping paper (kind=5) & satin ribbon/bow (kind=6): shimmer in cleanly
+        float appear = smoothstep(t0, t1, uT);
+        if (appear < 0.01) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+        float form = 1.0 - appear;
+        float sw = form * 0.36;
+        vec3 offset = vec3(sin(seed * 41.0 + uT * 2.0) * sw, -form * 0.25 + cos(seed * 29.0) * sw * 0.4, cos(seed * 37.0) * sw);
+        wp = aPos + offset + 0.008 * flow(aPos * 2.0, uT) * swayW;
+        if (kind > 5.5) ptMul = 1.12;
+        col = mix(C_GOLD, col, smoothstep(0.1, 0.85, appear));
+        alpha *= smoothstep(0.0, 0.35, appear);
+      }
+    }
+  } else {
+    vMode = (uMode > 1.5) ? 2.0 : 0.0;
+    float u = aPos.x, v = aPos.y, az = aPos.z;
+    float L = aAlt.x, W = aAlt.y, outer = aAlt.z;
+    float bIdx = aInfo.x, seed = aInfo.y, tip = aInfo.z, sz = aInfo.w;
+    vec3 head, ax; float gb, op;
+    bloomMeta(bIdx, uT, head, ax, gb, op);
+    if (gb < 0.01) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+
+    float L_now = L * (0.28 + 0.72 * gb);
+    float W_now = W * (0.28 + 0.72 * gb) * (0.62 + 0.38 * smoothstep(0.0, 0.5, op));
+    float phi0 = (outer > 0.5 ? 0.52 : 0.42) + (outer > 0.5 ? 0.78 : 0.72) * op;
+    float phiEnd = -0.36 + (outer > 0.5 ? 0.72 : 0.58) * op;
+    float a1 = (phiEnd - phi0) * 1.15;
+    float a2 = (phiEnd - phi0) - a1;
+
+    float rr = L_now * (outer > 0.5 ? 0.045 : 0.022), zz = (outer > 0.5 ? -0.014 * L_now : 0.0), ph = phi0;
+    float du = u / 12.0;
+    for (int i = 0; i < 12; i++) {
+      float ui = (float(i) + 0.5) * du;
+      ph = phi0 + a1 * ui + a2 * ui * ui;
+      rr += sin(ph) * L_now * du;
+      zz += cos(ph) * L_now * du;
+    }
+    float base = 0.22 + 0.78 * smoothstep(0.0, 0.26, u);
+    float width = W_now * base * pow(sin(3.14159 * pow(clamp(u, 0.0, 1.0), 0.72)), 0.62);
+    float kCup = mix(0.56, 0.42, op);
+    float ruf = (0.02 + 0.08 * op) * sin(u * 14.0 + seed * 12.0 + v * 1.6) * (v * v) * smoothstep(0.55, 0.95, u);
+    float off = width * (kCup * v * v + ruf - 0.055 * exp(-(v * v) / 0.04));
+    float nr = -cos(ph), nz = sin(ph);
+    float rad = rr + nr * off, zloc = zz + nz * off, sv = v * width;
+    float ca = cos(az), sa = sin(az);
+    vec3 lp = vec3(ca * rad - sa * sv, sa * rad + ca * sv, zloc);
+
+    vec3 X = cross(vec3(0.0, 1.0, 0.0), ax);
+    if (length(X) < 0.001) X = vec3(1.0, 0.0, 0.0);
+    X = normalize(X);
+    vec3 Y = cross(ax, X);
+    wp = head + lp.x * X + lp.y * Y + lp.z * ax;
+    wp += 0.012 * flow(wp * 2.2, uT) * u;
+    if (tip > 0.5) wp += 0.009 * vec3(sin(uT * 2.1 + seed * 50.0), cos(uT * 1.7 + seed * 40.0), sin(uT * 1.3 + seed * 30.0));
+
+    float greenMix = (1.0 - smoothstep(0.0, 0.30, op)) * outer * 0.65;
+    col = mix(col, vec3(0.32, 0.56, 0.24), greenMix);
+    ptMul = sz;
+    if (vMode > 1.5) alpha *= (1.0 - 0.45 * tip);
+  }
+
+  vec3 q = uR * wp;
+  float w = 5.8 - q.z;
+  gl_Position = vec4(q.x * uF / uAsp, (q.y - 0.06) * uF, (-q.z * 0.14) * w, w);
+  gl_PointSize = (uPs * ptMul) * 5.8 / w;
+  vC = vec4(col, alpha);
+}`;
+
+const VS_READY = VS.replace('C_GOLD', 'vec3(1.0, 0.86, 0.54)');
+
+const FS = `
+precision mediump float;
+varying vec4 vC; varying float vMode;
+void main(){
+  if (vMode < 0.5) {
+    vec2 d = gl_PointCoord - 0.5;
+    if (dot(d, d) > 0.25) discard;
+    gl_FragColor = vC;
+  } else if (vMode < 1.5) {
+    float r = length(gl_PointCoord - 0.5) * 2.0;
+    if (r > 1.0) discard;
+    gl_FragColor = vec4(vC.rgb, vC.a * pow(1.0 - r, 2.2));
+  } else {
+    gl_FragColor = vC;
+  }
+}`;
+
+function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS_READY)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog); gl.useProgram(prog);
+const loc = {}; for (const n of ['aPos', 'aCol', 'aAlt', 'aInfo']) loc[n] = gl.getAttribLocation(prog, n);
+const U = {}; for (const n of ['uR', 'uT', 'uF', 'uAsp', 'uPs', 'uAlpha', 'uMode']) U[n] = gl.getUniformLocation(prog, n);
+
+function buf(arr) { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW); return { b, n: arr.length / 13 }; }
+const B = { gen: buf(GEN), pet: buf(PET), hair: buf(HAIR), dust: buf(DUST) };
+function bind(o) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, o.b); const S = 52;
+  gl.enableVertexAttribArray(loc.aPos);  gl.vertexAttribPointer(loc.aPos,  3, gl.FLOAT, false, S, 0);
+  gl.enableVertexAttribArray(loc.aCol);  gl.vertexAttribPointer(loc.aCol,  3, gl.FLOAT, false, S, 12);
+  gl.enableVertexAttribArray(loc.aAlt);  gl.vertexAttribPointer(loc.aAlt,  3, gl.FLOAT, false, S, 24);
+  gl.enableVertexAttribArray(loc.aInfo); gl.vertexAttribPointer(loc.aInfo, 4, gl.FLOAT, false, S, 36);
+}
+
+let W, H, DPR;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight; cv.width = W * DPR; cv.height = H * DPR;
+  gl.viewport(0, 0, cv.width, cv.height);
+}
+addEventListener('resize', resize); resize();
+
+const rot = { ax: 0.08, ay: 0.0, tax: 0.08, tay: 0.0, dragging: false, px: 0, py: 0, moved: false };
+addEventListener('pointerdown', e => { rot.dragging = true; rot.px = e.clientX; rot.py = e.clientY; rot.moved = false; });
+addEventListener('pointermove', e => {
+  if (!rot.dragging) return;
+  const dx = e.clientX - rot.px, dy = e.clientY - rot.py;
+  if (Math.hypot(dx, dy) > 4) rot.moved = true;
+  rot.tay += dx * 0.008;
+  rot.tax = clamp(rot.tax + dy * 0.006, -0.55, 0.65);
+  rot.px = e.clientX; rot.py = e.clientY;
+});
+addEventListener('pointerup', () => {
+  if (!rot.moved && t < 15.0) t = 15.2;
+  rot.dragging = false;
+});
+
+let paused = false, t = 0, last = performance.now();
+addEventListener('keydown', e => {
+  if (e.key === ' ') { paused = !paused; e.preventDefault(); }
+  if (e.key === 'r' || e.key === 'R') { t = 0; rot.tay = 0; rot.tax = 0.08; }
+});
+
+function stageLabel(t) {
+  if (t < 3.6) return 'gathering stems';
+  if (t < 8.8) return 'blooming tulips';
+  if (t < 12.2) return 'wrapping bouquet';
+  if (t < 15.6) return 'tying satin bow';
+  return 'bouquet complete';
+}
+
+function frameLoop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (!paused) { t += dt; if (t > LOOP) t -= LOOP; }
+  rot.ax += (rot.tax - rot.ax) * 0.08;
+  rot.ay += (rot.tay - rot.ay) * 0.08;
+  const ay = Math.sin(t * 0.24) * 0.16 + rot.ay, ax = Math.sin(t * 0.18 + 1) * 0.04 + rot.ax;
+  const cy = Math.cos(ay), sy = Math.sin(ay), cx = Math.cos(ax), sx = Math.sin(ax);
+  const R = [cy, sx * sy, -cx * sy, 0, cx, sx, sy, -sx * cy, cx * cy];
+  const asp = cv.width / cv.height;
+
+  gl.depthMask(true);
+  gl.clearColor(0.012, 0.004, 0.032, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+  gl.uniformMatrix3fv(U.uR, false, R);
+  gl.uniform1f(U.uT, t); gl.uniform1f(U.uAsp, asp);
+  gl.uniform1f(U.uF, Math.min(5.8 / 2.25, 5.8 * asp / 2.10));
+  gl.uniform1f(U.uPs, Math.max(1.8, Math.min(cv.height, cv.width * 1.2) / 900 * 2.7));
+
+  gl.disable(gl.BLEND); gl.depthMask(true);
+  gl.uniform1f(U.uMode, 0); gl.uniform1f(U.uAlpha, 1.0);
+  bind(B.gen); gl.drawArrays(gl.POINTS, 0, B.gen.n);
+
+  gl.uniform1f(U.uMode, 1); gl.uniform1f(U.uAlpha, 1.0);
+  bind(B.pet); gl.drawArrays(gl.POINTS, 0, B.pet.n);
+
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+  gl.uniform1f(U.uMode, 2); gl.uniform1f(U.uAlpha, 0.65);
+  bind(B.hair); gl.drawArrays(gl.LINES, 0, B.hair.n);
+
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+  gl.uniform1f(U.uMode, 0); gl.uniform1f(U.uAlpha, 0.74);
+  bind(B.dust); gl.drawArrays(gl.POINTS, 0, B.dust.n);
+
+  stageEl.textContent = stageLabel(t) + ' · ' + t.toFixed(1) + 's';
+  requestAnimationFrame(frameLoop);
+}
+requestAnimationFrame(frameLoop);
+</script>
+</body>
+</html>
